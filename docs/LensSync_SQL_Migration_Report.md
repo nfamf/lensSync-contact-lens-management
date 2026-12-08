@@ -347,3 +347,48 @@ The full Actions logs were not available to this workspace during the investigat
 | Hosted Supabase / `db push` | NOT TESTED and not attempted |
 
 The corrected validation result must be recorded from the actual GitHub Actions job summary. The branch update was pushed to the branch-scoped workflow trigger, but the connected GitHub Actions API returns 404 and the GitHub CLI is unauthenticated, so I cannot verify that a new run started or retrieve its summary. The overall corrected isolated validation is therefore **NOT TESTED / status unavailable**, not a passing run. No hosted Supabase connection or remote SQL was used.
+
+## PostgreSQL 17.12 GitHub Actions Run #4 notification/security failures
+
+### Run #4 results
+
+The owner reported Run #4 completed with **71 PASS, 3 FAIL, 5 NOT TESTED**. The three named failures were:
+
+| Test | Reported result |
+|---|---|
+| Reject pending notification without lens | FAIL — TypeError |
+| Enforce notification owner/lens composite FK | FAIL — AssertionError |
+| No unintended PUBLIC ACLs or API schema CREATE | FAIL — UndefinedTable, SQLSTATE 42P01 |
+
+The complete Actions job logs were not accessible from this workspace. The connected GitHub Actions API returned 404 for the repository, and the GitHub CLI is not authenticated. I used the supplied test names/errors and inspected the complete current validation harness and relevant V001 definitions. The findings below are source-level root causes, not a claim that I reviewed the inaccessible raw logs.
+
+### Root causes and migration consistency
+
+1. **Pending notification without a lens — Python test defect.** `notification_check_case()` passed `active_lens_id` positionally to `insert_notification()` and also expanded `kwargs` containing `lens_id=None`. Python rejects the duplicate argument before PostgreSQL sees the row. V001's `notifications_pending_lens_ck` is correct: a row with `delivery_status = 'PENDING'` requires a non-NULL `lens_record_id`. The helper now removes an optional `lens_id` override and passes exactly one lens value. Added acceptance coverage for a valid owner/lens pending notification.
+2. **Notification owner/lens composite FK — test data collision.** The negative test used the same lens, reminder type, lead days, and channel as an existing PENDING notification. The partial unique index `notifications_one_pending_reminder_uq` therefore rejected the row before the composite owner/lens FK could be tested, causing the test to receive the wrong database error and raise AssertionError. The test now uses an unused valid reminder key (`PACKAGE_EXPIRY_DATE`, 3 days, EMAIL), so the unrelated unique index does not mask the FK. Added explicit positive matching-owner coverage. The negative test continues to use a real second account with the first account's lens and expects `notifications_owner_lens_fk` to reject it.
+3. **PUBLIC ACL/schema CREATE — Python SQL defect.** The schema ACL query referenced `n.nspacl`, `n.nspowner`, and `n.oid` without declaring a `pg_namespace AS n` relation. PostgreSQL therefore returned `42P01` (undefined table/relation alias). The query now reads `pg_namespace AS n` and uses `CROSS JOIN LATERAL aclexplode(...)`. PUBLIC object ACL checks, PUBLIC schema CREATE checks, and API-role schema CREATE/effective object privilege checks remain in place and now report separately.
+
+The exact V001 notification design remains intact: `notifications.user_id` references `user_accounts.user_id`; `(notifications.user_id, notifications.lens_record_id)` references the matching `(contact_lens_records.user_id, contact_lens_records.lens_record_id)` pair; `notifications_pending_lens_ck` prohibits pending rows without a lens; and the composite FK uses column-specific `ON DELETE SET NULL (lens_record_id)` so notification retention remains possible. The partial unique index still prevents duplicate pending reminders by lens/event/lead/channel. None of these are migration defects, and no migration constraint was weakened or changed.
+
+The two migration files were checked and remain byte-identical (SHA-256 `53EC092A13F7F55F58F16DBBB3AA02913F1A147F2914FE8A9CDE52F22837DE6F`). V001 and its timestamped copy were not modified.
+
+### Regression coverage added
+
+- Reject a pending notification without `lens_record_id` through `notifications_pending_lens_ck`.
+- Accept and read back a valid PENDING notification whose `user_id` owns the referenced lens.
+- Reject a PENDING notification whose owner is a different valid account from the referenced lens owner, specifically through `notifications_owner_lens_fk` without colliding with the pending-reminder unique index.
+- Accept a matching owner/lens pair in an additional composite-FK case.
+- Retain the PUBLIC ACL scan for the seven tables, Staff sequence, and helper functions; check PUBLIC `CREATE` on `public`; check schema `CREATE` for each API role; and retain effective table, sequence, and function privilege checks for API roles.
+
+### Corrected rerun and final validation status
+
+| Result | Status |
+|---|---|
+| Run #4 as reported by owner | 71 PASS, 3 FAIL, 5 NOT TESTED |
+| Root cause analysis | PASS (source inspection; complete remote logs unavailable) |
+| Python validation harness corrections | Prepared locally; not yet executed |
+| V001 / timestamped migration consistency | PASS (matching SHA-256); neither file changed |
+| Corrected isolated PostgreSQL 17.12 GitHub Actions rerun | NOT TESTED — no local PostgreSQL/Docker/Python tools; rerun requires publishing the corrected harness, and no commit/push has been authorized in this request |
+| Hosted Supabase access / `supabase db push` | NOT TESTED and not attempted |
+
+The local edits are limited to `database/verification/lenssync_pg17_validation.py` and this report. No SQL was executed in this investigation, no hosted Supabase connection was made, and no commit or push was performed. The corrected test suite must be committed/pushed with owner approval and then run in GitHub Actions before its PASS/FAIL/NOT TESTED totals can be reported.

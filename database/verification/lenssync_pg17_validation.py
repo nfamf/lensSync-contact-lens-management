@@ -855,7 +855,9 @@ def run_test_suite(conn: psycopg.Connection) -> None:
         constraint: str, **kwargs: object
     ) -> None:
         def operation(c: psycopg.Connection) -> None:
-            insert_notification(c, user_id, active_lens_id, **kwargs)
+            overrides = dict(kwargs)
+            lens_id = overrides.pop("lens_id", active_lens_id)
+            insert_notification(c, user_id, lens_id, **overrides)
 
         expect_db_error(conn, constraint, "23514", constraint, operation)
 
@@ -879,6 +881,26 @@ def run_test_suite(conn: psycopg.Connection) -> None:
         "Reject pending notification without lens",
         lambda: notification_check_case("notifications_pending_lens_ck", lens_id=None),
     )
+
+    def valid_pending_notification() -> None:
+        assert active_lens_id is not None
+        with conn.transaction():
+            notification_id = insert_notification(
+                conn,
+                user_id,
+                active_lens_id,
+                reminder_type="PACKAGE_EXPIRY_DATE",
+                lead_days=1,
+                channel="EMAIL",
+            )
+            row = conn.execute(
+                "SELECT user_id,lens_record_id,delivery_status FROM public.notifications WHERE notification_id=%s",
+                (notification_id,),
+            ).fetchone()
+            if row != (user_id, active_lens_id, "PENDING"):
+                raise AssertionError("valid pending notification was not retained")
+
+    check("Accept pending notification with its owner's lens", valid_pending_notification)
     check(
         "Reject read timestamp on email notification",
         lambda: notification_check_case(
@@ -989,7 +1011,14 @@ def run_test_suite(conn: psycopg.Connection) -> None:
         assert active_lens_id is not None
 
         def operation(c: psycopg.Connection) -> None:
-            insert_notification(c, other_user, active_lens_id)
+            insert_notification(
+                c,
+                other_user,
+                active_lens_id,
+                reminder_type="PACKAGE_EXPIRY_DATE",
+                lead_days=3,
+                channel="EMAIL",
+            )
 
         expect_db_error(
             conn,
@@ -1000,6 +1029,27 @@ def run_test_suite(conn: psycopg.Connection) -> None:
         )
 
     check("Enforce notification owner/lens composite FK", notification_composite_owner_fk)
+
+    def notification_matching_owner_fk() -> None:
+        assert active_lens_id is not None
+        with conn.transaction():
+            notification_id = insert_notification(
+                conn,
+                user_id,
+                active_lens_id,
+                status="FAILED",
+                reminder_type="PACKAGE_EXPIRY_DATE",
+                lead_days=3,
+                channel="EMAIL",
+            )
+            row = conn.execute(
+                "SELECT user_id,lens_record_id FROM public.notifications WHERE notification_id=%s",
+                (notification_id,),
+            ).fetchone()
+            if row != (user_id, active_lens_id):
+                raise AssertionError("matching owner/lens notification was not retained")
+
+    check("Accept notification when owner matches lens owner", notification_matching_owner_fk)
 
     check(
         "Enforce notification-to-account foreign key",
@@ -1098,7 +1148,7 @@ def run_test_suite(conn: psycopg.Connection) -> None:
                     if has_priv:
                         raise AssertionError(f"{role} has {privilege} on {table}")
 
-    check("Runtime table grants exact; API roles/PUBLIC have no table privileges", effective_table_privileges)
+    check("Runtime table grants exact; API roles have no table privileges", effective_table_privileges)
 
     def sequence_and_function_privileges() -> None:
         for role in API_ROLES:
@@ -1132,7 +1182,7 @@ def run_test_suite(conn: psycopg.Connection) -> None:
 
     check("Sequence and helper-function grants match approved runtime boundary", sequence_and_function_privileges)
 
-    def no_public_acls() -> None:
+    def no_public_object_acls() -> None:
         public_rows = conn.execute(
             """
             SELECT object_type, object_name, privilege_type
@@ -1166,11 +1216,18 @@ def run_test_suite(conn: psycopg.Connection) -> None:
         ).fetchall()
         if public_rows:
             raise AssertionError(f"unexpected PUBLIC object ACLs: {len(public_rows)}")
+
+    check("PUBLIC has no LensSync table, sequence, or helper-function ACLs", no_public_object_acls)
+
+    def public_schema_has_no_create() -> None:
         public_schema_create = conn.execute(
             """
             SELECT EXISTS (
                 SELECT 1
-                FROM aclexplode(COALESCE(n.nspacl, acldefault('n', n.nspowner))) acl
+                FROM pg_namespace AS n
+                CROSS JOIN LATERAL aclexplode(
+                    COALESCE(n.nspacl, acldefault('n', n.nspowner))
+                ) AS acl
                 WHERE n.oid = 'public'::regnamespace
                   AND acl.grantee = 0 AND acl.privilege_type = 'CREATE'
             )
@@ -1178,13 +1235,17 @@ def run_test_suite(conn: psycopg.Connection) -> None:
         ).fetchone()[0]
         if public_schema_create:
             raise AssertionError("PUBLIC has CREATE on public schema")
+
+    check("PUBLIC has no CREATE on public schema", public_schema_has_no_create)
+
+    def api_roles_have_no_schema_create() -> None:
         for role in API_ROLES:
             if conn.execute(
                 "SELECT has_schema_privilege(%s,'public','CREATE')", (role,)
             ).fetchone()[0]:
                 raise AssertionError(f"{role} has CREATE on public schema")
 
-    check("No unintended PUBLIC ACLs or API schema CREATE", no_public_acls)
+    check("API roles have no CREATE on public schema", api_roles_have_no_schema_create)
 
     def no_api_path_to_runtime_or_owners() -> None:
         for role in API_ROLES:
