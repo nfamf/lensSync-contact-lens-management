@@ -342,8 +342,8 @@ The full Actions logs were not available to this workspace during the investigat
 | Result category | Result |
 |---|---|
 | First run, as reported by owner | 24 PASS, 3 FAIL, 0 NOT TESTED |
-| Corrected PostgreSQL 17.12 workflow rerun | NOT TESTED — corrections have not yet run in GitHub Actions |
-| Migration SQL change | None; no SQL was executed against any database in this investigation |
+| Corrected PostgreSQL 17.12 workflow rerun | NOT TESTED — corrected commit was pushed to the branch-scoped trigger, but Actions run status/logs could not be retrieved (GitHub API returned 404) |
+| Migration SQL change | None; the corrected CI result is unavailable, and no hosted/remote database was accessed |
 | Hosted Supabase / `db push` | NOT TESTED and not attempted |
 
-The corrected validation result must be recorded from the actual GitHub Actions job summary after the branch update runs. No new SQL has been executed in this investigation; the previously reported first run executed V001 only in its isolated PostgreSQL 17.12 service. Until a corrected run completes, the overall isolated validation is not a passing run.
+The corrected validation result must be recorded from the actual GitHub Actions job summary. The branch update was pushed to the branch-scoped workflow trigger, but the connected GitHub Actions API returns 404 and the GitHub CLI is unauthenticated, so I cannot verify that a new run started or retrieve its summary. The overall corrected isolated validation is therefore **NOT TESTED / status unavailable**, not a passing run. No hosted Supabase connection or remote SQL was used.
