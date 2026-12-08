@@ -1,6 +1,14 @@
 name: LensSync PostgreSQL 17.12 isolated validation
 
 on:
+  push:
+    branches:
+      - "test/lenssync-postgres-validation"
+    paths:
+      - "database/migrations/V001__create_lenssync_schema.sql"
+      - "database/verification/lenssync_pg17_*"
+      - "database/verification/requirements-pg17.txt"
+      - ".github/workflows/lenssync-postgres-validation.yml"
   pull_request:
     paths:
       - "database/migrations/V001__create_lenssync_schema.sql"

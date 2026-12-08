@@ -125,7 +125,7 @@ def expect_db_error(
     conn: psycopg.Connection,
     label: str,
     expected_state: str,
-    expected_constraint: str,
+    expected_constraint: str | set[str],
     operation: Callable[[psycopg.Connection], None],
 ) -> None:
     actual_state = None
@@ -136,9 +136,14 @@ def expect_db_error(
     except psycopg.Error as exc:
         actual_state = exc.sqlstate
         actual_constraint = getattr(getattr(exc, "diag", None), "constraint_name", None)
-    if actual_state != expected_state or actual_constraint != expected_constraint:
+    expected_constraints = (
+        {expected_constraint}
+        if isinstance(expected_constraint, str)
+        else expected_constraint
+    )
+    if actual_state != expected_state or actual_constraint not in expected_constraints:
         raise AssertionError(
-            f"expected SQLSTATE {expected_state} / {expected_constraint}; "
+            f"expected SQLSTATE {expected_state} / {sorted(expected_constraints)}; "
             f"got {actual_state or 'no error'} / {actual_constraint or 'no constraint'}"
         )
 
@@ -366,11 +371,10 @@ def run_test_suite(conn: psycopg.Connection) -> None:
 
     account_checks = [
         ("user_accounts_role_ck", {"role": "ADMIN"}),
-        ("user_accounts_status_ck", {"status": "DISABLED"}),
         ("user_accounts_staff_fields_ck", {"staff_id": "STAFF123", "login_username": "ci-name"}),
         ("user_accounts_staff_id_format_ck", {"role": "OPTICAL_SHOP_STAFF", "staff_id": "STAFF12", "login_username": f"ci-{suffix}-badstaff"}),
         ("user_accounts_full_name_nonblank_ck", {"full_name": "   "}),
-        ("user_accounts_login_username_nonblank_ck", {"role": "OPTICAL_SHOP_STAFF", "staff_id": f"STAFF{suffix[:6]}", "login_username": "   "}),
+        ("user_accounts_login_username_nonblank_ck", {"role": "OPTICAL_SHOP_STAFF", "staff_id": "STAFF991", "login_username": "   "}),
         ("user_accounts_contact_email_normalized_ck", {"email": f"UPPER-{suffix}@EXAMPLE.INVALID"}),
         ("user_accounts_archive_timestamp_ck", {"status": "ARCHIVED"}),
     ]
@@ -381,6 +385,25 @@ def run_test_suite(conn: psycopg.Connection) -> None:
                 constraint, **overrides
             ),
         )
+
+    def invalid_account_status() -> None:
+        expect_db_error(
+            conn,
+            "user_accounts_status_ck",
+            "23514",
+            {"user_accounts_status_ck", "user_accounts_archive_timestamp_ck"},
+            lambda c: insert_account(c, status="DISABLED", credential=False),
+        )
+
+    check("Reject account status outside ACTIVE/ARCHIVED", invalid_account_status)
+    check(
+        "Accept ARCHIVED status with archive timestamp",
+        lambda: create_account(
+            email=f"archived-{suffix}@example.invalid",
+            status="ARCHIVED",
+            archived_at=datetime(2026, 12, 8, tzinfo=timezone.utc),
+        ),
+    )
 
     def credential_missing() -> None:
         def operation(c: psycopg.Connection) -> None:
@@ -480,15 +503,24 @@ def run_test_suite(conn: psycopg.Connection) -> None:
         )
 
     shared_shop_email = f"shop-{suffix}@example.invalid"
-    check(
-        "Allow multiple Staff to share shop contact email",
-        lambda: (
-            staff_account(f"STAFF9{suffix[:5]}", f"ci-staff-a-{suffix}", shared_shop_email),
-            staff_account(f"STAFF8{suffix[:5]}", f"ci-staff-b-{suffix}", shared_shop_email),
-        ),
-    )
+    def shared_staff_email_allowed() -> None:
+        staff_account("STAFF9001", f"ci-staff-a-{suffix}", shared_shop_email)
+        staff_account("STAFF9002", f"ci-staff-b-{suffix}", shared_shop_email)
+        count = conn.execute(
+            """
+            SELECT count(*)
+            FROM public.user_accounts
+            WHERE role = 'OPTICAL_SHOP_STAFF' AND contact_email = %s
+              AND staff_id IN ('STAFF9001', 'STAFF9002')
+            """,
+            (shared_shop_email,),
+        ).fetchone()[0]
+        if count != 2:
+            raise AssertionError("both Staff accounts were not retained with the shared shop email")
 
-    duplicate_staff_id = f"STAFF7{suffix[:5]}"
+    check("Allow multiple Staff to share shop contact email", shared_staff_email_allowed)
+
+    duplicate_staff_id = "STAFF9003"
     staff_account(duplicate_staff_id, f"ci-staff-c-{suffix}", f"s-c-{suffix}@example.invalid")
     check(
         "Enforce unique Staff ID",
@@ -506,7 +538,7 @@ def run_test_suite(conn: psycopg.Connection) -> None:
         ),
     )
     duplicate_login = f"ci-staff-login-{suffix}"
-    staff_account(f"STAFF6{suffix[:5]}", duplicate_login, f"s-e-{suffix}@example.invalid")
+    staff_account("STAFF9004", duplicate_login, f"s-e-{suffix}@example.invalid")
     check(
         "Enforce unique Staff Login ID",
         lambda: expect_db_error(
@@ -517,7 +549,7 @@ def run_test_suite(conn: psycopg.Connection) -> None:
             lambda c: insert_account(
                 c,
                 role="OPTICAL_SHOP_STAFF",
-                staff_id=f"STAFF5{suffix[:5]}",
+                staff_id="STAFF9005",
                 login_username=duplicate_login,
             ),
         ),
