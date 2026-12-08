@@ -346,7 +346,7 @@ The full Actions logs were not available to this workspace during the investigat
 | Migration SQL change | None; the corrected CI result is unavailable, and no hosted/remote database was accessed |
 | Hosted Supabase / `db push` | NOT TESTED and not attempted |
 
-The corrected validation result must be recorded from the actual GitHub Actions job summary. The branch update was pushed to the branch-scoped workflow trigger, but the connected GitHub Actions API returns 404 and the GitHub CLI is unauthenticated, so I cannot verify that a new run started or retrieve its summary. The overall corrected isolated validation is therefore **NOT TESTED / status unavailable**, not a passing run. No hosted Supabase connection or remote SQL was used.
+At the time of this earlier status entry, the corrected run had not yet been verified. This status is superseded by the completed push-triggered run recorded below. No hosted Supabase connection or remote SQL was used.
 
 ## PostgreSQL 17.12 GitHub Actions Run #4 notification/security failures
 
@@ -360,7 +360,7 @@ The owner reported Run #4 completed with **71 PASS, 3 FAIL, 5 NOT TESTED**. The 
 | Enforce notification owner/lens composite FK | FAIL — AssertionError |
 | No unintended PUBLIC ACLs or API schema CREATE | FAIL — UndefinedTable, SQLSTATE 42P01 |
 
-The complete Actions job logs were not accessible from this workspace. The connected GitHub Actions API returned 404 for the repository, and the GitHub CLI is not authenticated. I used the supplied test names/errors and inspected the complete current validation harness and relevant V001 definitions. The findings below are source-level root causes, not a claim that I reviewed the inaccessible raw logs.
+The complete Run #4 logs were not accessible during the initial source investigation: the connected Actions API returned 404 and the GitHub CLI was not authenticated. The root-cause analysis below matches the supplied failure summary against the exact SQL and Python source. The corrected run's complete status lines were later retrieved from GitHub Actions.
 
 ### Root causes and migration consistency
 
@@ -385,10 +385,10 @@ The two migration files were checked and remain byte-identical (SHA-256 `53EC092
 | Result | Status |
 |---|---|
 | Run #4 as reported by owner | 71 PASS, 3 FAIL, 5 NOT TESTED |
-| Root cause analysis | PASS (source inspection; complete remote logs unavailable) |
-| Python validation harness corrections | Prepared locally; not yet executed |
+| Root cause analysis | PASS (source inspection; Run #4 raw logs unavailable) |
+| Python validation harness corrections | PASS (executed in the completed isolated workflow) |
 | V001 / timestamped migration consistency | PASS (matching SHA-256); neither file changed |
-| Corrected isolated PostgreSQL 17.12 GitHub Actions rerun | NOT TESTED — no local PostgreSQL/Docker/Python tools; rerun requires publishing the corrected harness, and no commit/push has been authorized in this request |
+| Corrected isolated PostgreSQL 17.12 GitHub Actions rerun | **78 PASS, 0 FAIL, 5 NOT TESTED** - completed successfully on push event, run `48049218366`, commit `b7174e53b70dfbd5501d6e990bc6b17df83a60f5` |
 | Hosted Supabase access / `supabase db push` | NOT TESTED and not attempted |
 
-The local edits are limited to `database/verification/lenssync_pg17_validation.py` and this report. No SQL was executed in this investigation, no hosted Supabase connection was made, and no commit or push was performed. The corrected test suite must be committed/pushed with owner approval and then run in GitHub Actions before its PASS/FAIL/NOT TESTED totals can be reported.
+The completed GitHub Actions job summary reports **78 PASS, 0 FAIL, 5 NOT TESTED**. The five NOT TESTED checks are Java LocalDate month-end replacement calculation; Spring Security per-user ownership/authorization; email delivery and reminder-worker scheduling; hosted Supabase effective privileges/owner; and hosted deployment or Supabase CLI dry run. See [Run 48049218366](https://github.com/nfamf/lensSync-contact-lens-management/actions/runs/48049218366). It used only the disposable PostgreSQL 17.12 service. The migration source files were not changed, no hosted Supabase connection was made, and no deployment command was run. The corrected script and this report are the only two files committed for this correction.
