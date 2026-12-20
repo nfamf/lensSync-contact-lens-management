@@ -416,4 +416,17 @@ The updated workflow ran after the approved test-branch push. The first V001→V
 
 The approved six-file commit `19bea4e52dae8ae87f436c3cd36ec2c3f02fce52` was pushed only to `test/lenssync-postgres-validation`. GitHub started both the push and associated pull-request workflow runs. In the push run (`50674567123`), the V001-only job completed successfully. The V001→V002 job executed both migrations and passed the table, key, CHECK, status, index, legacy-column, Staff uniqueness, and credential-trigger checks, but ended with **11 PASS, 1 FAIL, 0 NOT TESTED**.
 
-The failing email test supplied an uppercase form of an email to test the new unique index. V001 already requires normalized lowercase email values through `user_accounts_contact_email_normalized_ck`, so PostgreSQL correctly returned SQLSTATE `23514` before the V002 unique index could be exercised. This was a test expectation defect, not a migration failure. The test now separately expects the normalization CHECK to reject uppercase input and expects a duplicate normalized email across roles to fail with SQLSTATE `23505` through `user_accounts_contact_email_global_uq`. The V001/V002 SQL files remain unchanged. The corrected follow-up run is pending and must be recorded after it completes.
+The failing email test supplied an uppercase form of an email to test the new unique index. V001 already requires normalized lowercase email values through `user_accounts_contact_email_normalized_ck`, so PostgreSQL correctly returned SQLSTATE `23514` before the V002 unique index could be exercised. This was a test expectation defect, not a migration failure. The test now separately expects the normalization CHECK to reject uppercase input and expects a duplicate normalized email across roles to fail with SQLSTATE `23505` through `user_accounts_contact_email_global_uq`. The V001/V002 SQL files remain unchanged.
+
+### Corrected PostgreSQL 17.12 run
+
+After the test correction, GitHub Actions run [50674922462](https://github.com/nfamf/lensSync-contact-lens-management/actions/runs/50674922462) completed successfully on commit `568dd42ff2b4356f13bf96bf10b364b3db5ab7a8`:
+
+| Job | Result |
+|---|---|
+| V001 baseline suite | **79 PASS, 0 FAIL, 5 NOT TESTED** |
+| V001 followed by V002 | **12 PASS, 0 FAIL, 0 NOT TESTED** |
+
+The V001→V002 job verified the PostgreSQL 17.12 server, matching migration copies, execution of timestamped V001 then V002, seven tables and their primary/foreign/check constraints, the normalized global email rule, the single shared Staff account rule, and credential-cardinality triggers. The five V001 NOT TESTED items concern Java month-end behavior, Spring Security access enforcement, notification delivery, hosted Supabase privileges, and hosted deployment; the isolated workflow does not test application code or the live project.
+
+The earlier first attempt's single email-test failure is resolved. No migration file was changed, no V003 was run, and no hosted Supabase connection or deployment command was used.
