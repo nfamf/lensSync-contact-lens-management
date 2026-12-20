@@ -406,8 +406,14 @@ The existing V001-only job remains in place. No migration SQL, application code,
 | Check | Status |
 |---|---|
 | Supabase CLI dry run, as reported by owner | PASS: V001 then V002; no V003 or unexpected migration |
-| Workflow and V002 harness edits | Prepared locally; not pushed |
-| Workflow YAML/Python execution on PostgreSQL 17.12 | NOT TESTED: GitHub Actions has not run the prepared revision |
+| Workflow and V002 harness edits | Pushed in commit `19bea4e52dae8ae87f436c3cd36ec2c3f02fce52` to the test branch |
+| First V001→V002 PostgreSQL 17.12 execution | 11 PASS, 1 test-expectation FAIL, 0 NOT TESTED; details below |
 | Hosted Supabase migration | NOT RUN; requires explicit owner approval |
 
-The existing workflow and harness cannot validate the new sequence until the updated validation files are pushed to the test branch and GitHub Actions completes. The owner must review the proposed file changes and approve that push. A green isolated run will verify migration execution and the database checks above, but it cannot guarantee that the hosted project has no hidden drift or permission differences. The already successful dry run and final migration-history/schema inspection remain required before live application.
+The updated workflow ran after the approved test-branch push. The first V001→V002 attempt exposed one test-expectation issue, which is being corrected and rerun. A green isolated run will verify migration execution and the database checks above, but it cannot guarantee that the hosted project has no hidden drift or permission differences. The already successful dry run and final migration-history/schema inspection remain required before live application.
+
+### First V001→V002 Actions run
+
+The approved six-file commit `19bea4e52dae8ae87f436c3cd36ec2c3f02fce52` was pushed only to `test/lenssync-postgres-validation`. GitHub started both the push and associated pull-request workflow runs. In the push run (`50674567123`), the V001-only job completed successfully. The V001→V002 job executed both migrations and passed the table, key, CHECK, status, index, legacy-column, Staff uniqueness, and credential-trigger checks, but ended with **11 PASS, 1 FAIL, 0 NOT TESTED**.
+
+The failing email test supplied an uppercase form of an email to test the new unique index. V001 already requires normalized lowercase email values through `user_accounts_contact_email_normalized_ck`, so PostgreSQL correctly returned SQLSTATE `23514` before the V002 unique index could be exercised. This was a test expectation defect, not a migration failure. The test now separately expects the normalization CHECK to reject uppercase input and expects a duplicate normalized email across roles to fail with SQLSTATE `23505` through `user_accounts_contact_email_global_uq`. The V001/V002 SQL files remain unchanged. The corrected follow-up run is pending and must be recorded after it completes.

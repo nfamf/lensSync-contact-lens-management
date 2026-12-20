@@ -1458,13 +1458,24 @@ def run_v002_test_suite(conn: psycopg.Connection) -> None:
             insert_account("CONTACT_LENS_USER", email, "DEACTIVATED")
             expect_db_error(
                 conn,
+                "user_accounts_contact_email_normalized_ck",
+                "23514",
+                "user_accounts_contact_email_normalized_ck",
+                lambda c: c.execute(
+                    "INSERT INTO public.user_accounts(full_name,contact_email,role,account_status) "
+                    "VALUES (%s,%s,'OPTOMETRIST','ACTIVE')",
+                    ("LensSync V002 duplicate", email.swapcase()),
+                ),
+            )
+            expect_db_error(
+                conn,
                 "user_accounts_contact_email_global_uq",
                 "23505",
                 "user_accounts_contact_email_global_uq",
                 lambda c: c.execute(
                     "INSERT INTO public.user_accounts(full_name,contact_email,role,account_status) "
                     "VALUES (%s,%s,'OPTOMETRIST','ACTIVE')",
-                    ("LensSync V002 duplicate", email.swapcase()),
+                    ("LensSync V002 duplicate", email),
                 ),
             )
 
