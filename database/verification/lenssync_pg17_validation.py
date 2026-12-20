@@ -1,4 +1,4 @@
-"""Disposable PostgreSQL 17.12 integration validation for the actual V001.
+"""Disposable PostgreSQL 17.12 integration validation for V001 and V002.
 
 Connections are pinned to the local loopback test service. This script never
 reads DATABASE_URL/SUPABASE_DB_URL or any Supabase credential.
@@ -18,7 +18,10 @@ import psycopg
 
 
 ROOT = Path(__file__).resolve().parents[2]
-MIGRATION = ROOT / "database" / "migrations" / "V001__create_lenssync_schema.sql"
+V001_SOURCE = ROOT / "database" / "migrations" / "V001__create_lenssync_schema.sql"
+V002_SOURCE = ROOT / "database" / "migrations" / "V002__module1_account_auth_expand.sql"
+MIGRATION = ROOT / "supabase" / "migrations" / "20261208131109_create_lenssync_schema.sql"
+MIGRATION_V2 = ROOT / "supabase" / "migrations" / "20261221023724_module1_account_auth_expand.sql"
 COMPAT_ROLES = ROOT / "database" / "verification" / "lenssync_pg17_compat_roles.sql"
 EXPECTED_DB = "lenssync_validation"
 EXPECTED_HOST = "127.0.0.1"
@@ -1317,24 +1320,206 @@ def run_test_suite(conn: psycopg.Connection) -> None:
     emit("NOT TESTED", "Hosted deployment or Supabase CLI dry run", "explicitly out of scope")
 
 
+def run_v002_test_suite(conn: psycopg.Connection) -> None:
+    """Check V002 after V001 in a clean disposable PostgreSQL 17.12 database."""
+    def base_schema_is_preserved() -> None:
+        tables = {
+            row[0]
+            for row in conn.execute(
+                "SELECT tablename FROM pg_tables WHERE schemaname='public'"
+            ).fetchall()
+        }
+        if tables != TABLES:
+            raise AssertionError(f"expected exactly the seven LensSync tables, found {sorted(tables)}")
+
+        primary_keys = {
+            row[0]: tuple(row[1])
+            for row in conn.execute(
+                "SELECT c.relname,array_agg(a.attname ORDER BY k.ordinality) "
+                "FROM pg_constraint con "
+                "JOIN pg_class c ON c.oid=con.conrelid "
+                "CROSS JOIN LATERAL unnest(con.conkey) WITH ORDINALITY AS k(attnum,ordinality) "
+                "JOIN pg_attribute a ON a.attrelid=c.oid AND a.attnum=k.attnum "
+                "WHERE con.connamespace='public'::regnamespace AND con.contype='p' "
+                "GROUP BY c.relname"
+            ).fetchall()
+        }
+        if primary_keys != PK_COLUMNS:
+            raise AssertionError("V002 changed the approved primary-key columns")
+
+        foreign_keys = {
+            row[0]
+            for row in conn.execute(
+                "SELECT conname FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='f'"
+            ).fetchall()
+        }
+        if foreign_keys != FK_NAMES:
+            raise AssertionError("V002 changed the approved foreign-key set")
+
+        checks = {
+            row[0]
+            for row in conn.execute(
+                "SELECT conname FROM pg_constraint WHERE connamespace='public'::regnamespace AND contype='c'"
+            ).fetchall()
+        }
+        if checks != CHECK_NAMES:
+            raise AssertionError("V002 changed the approved CHECK-constraint set")
+
+    check("V001 seven tables, primary keys, foreign keys, and CHECK constraints remain after V002", base_schema_is_preserved)
+
+    def status_check_includes_deactivated() -> None:
+        definition = conn.execute(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='user_accounts_status_ck'"
+        ).fetchone()
+        if not definition or "DEACTIVATED" not in definition[0] or "ARCHIVED" not in definition[0]:
+            raise AssertionError("transition status check does not retain ARCHIVED and allow DEACTIVATED")
+
+    check("V002 permits DEACTIVATED while preserving transitional ARCHIVED status", status_check_includes_deactivated)
+
+    def index_contract() -> None:
+        indexes = {
+            row[0]: row[1]
+            for row in conn.execute(
+                "SELECT indexname,indexdef FROM pg_indexes WHERE schemaname='public'"
+            ).fetchall()
+        }
+        email = indexes.get("user_accounts_contact_email_global_uq", "")
+        staff = indexes.get("user_accounts_single_optical_shop_staff_uq", "")
+        if "UNIQUE INDEX" not in email or "WHERE" in email.upper():
+            raise AssertionError("global email index is missing or partial")
+        normalized_email = re.sub(r"[\s()\"]", "", email).lower()
+        if not all(part in normalized_email for part in ("lower", "btrim", "contact_email")):
+            raise AssertionError("global email index is not based on lower(btrim(contact_email))")
+        predicate = conn.execute(
+            "SELECT pg_get_expr(i.indpred,i.indrelid) FROM pg_index i "
+            "JOIN pg_class c ON c.oid=i.indexrelid "
+            "WHERE c.relname='user_accounts_single_optical_shop_staff_uq'"
+        ).fetchone()
+        normalized_predicate = re.sub(r"[\s()\"]", "", predicate[0]).lower() if predicate else ""
+        if "UNIQUE INDEX" not in staff or "role" not in normalized_predicate or "optical_shop_staff" not in normalized_predicate:
+            raise AssertionError("single shared Staff account index is missing or has the wrong predicate")
+        if "user_accounts_contact_user_email_uq" in indexes or "user_accounts_optometrist_email_uq" in indexes:
+            raise AssertionError("obsolete role-scoped email indexes remain")
+        expected_unique_indexes = {
+            "contact_lens_one_current_wearing_per_user_uq",
+            "notifications_one_pending_reminder_uq",
+            "user_accounts_contact_email_global_uq",
+            "user_accounts_single_optical_shop_staff_uq",
+        }
+        actual_project_indexes = {
+            name
+            for name in indexes
+            if name in expected_unique_indexes
+            or name in {"user_accounts_contact_user_email_uq", "user_accounts_optometrist_email_uq"}
+        }
+        if actual_project_indexes != expected_unique_indexes:
+            raise AssertionError("V002 changed the approved unique-index set")
+
+    check("V002 global email and single Staff unique indexes", index_contract)
+
+    def compatibility_columns_and_constraint() -> None:
+        columns = {
+            row[0]: row[1]
+            for row in conn.execute(
+                "SELECT column_name,column_default FROM information_schema.columns "
+                "WHERE table_schema='public' AND table_name='user_accounts'"
+            ).fetchall()
+        }
+        if "must_change_password" not in columns or "false" not in (columns["must_change_password"] or "").lower():
+            raise AssertionError("legacy password flag is not retained with FALSE default")
+        definition = conn.execute(
+            "SELECT pg_get_constraintdef(oid) FROM pg_constraint WHERE conname='user_accounts_staff_fields_ck'"
+        ).fetchone()
+        if not definition:
+            raise AssertionError("Staff legacy-field check is missing")
+
+    check("V002 retains the legacy password field and allows nullable legacy Staff identifiers", compatibility_columns_and_constraint)
+
+    def insert_account(role: str, email: str, status: str) -> None:
+        user_id = uuid.uuid4()
+        archived_at = datetime.now(timezone.utc) if status in {"ARCHIVED", "DEACTIVATED"} else None
+        conn.execute(
+            """
+            INSERT INTO public.user_accounts
+                (user_id, full_name, contact_email, role, account_status, archived_at)
+            VALUES (%s,%s,%s,%s,%s,%s)
+            """,
+            (user_id, "LensSync V002 CI account", email, role, status, archived_at),
+        )
+        conn.execute(
+            "INSERT INTO public.user_credentials(user_id,password_hash) VALUES (%s,%s)",
+            (user_id, "ci-only-fake-bcrypt-hash-not-a-password"),
+        )
+
+    email = f"v002-{uuid.uuid4().hex}@example.invalid"
+
+    def deactivated_row_accepts_email_and_enforces_global_unique_email() -> None:
+        with conn.transaction():
+            insert_account("CONTACT_LENS_USER", email, "DEACTIVATED")
+            expect_db_error(
+                conn,
+                "user_accounts_contact_email_global_uq",
+                "23505",
+                "user_accounts_contact_email_global_uq",
+                lambda c: c.execute(
+                    "INSERT INTO public.user_accounts(full_name,contact_email,role,account_status) "
+                    "VALUES (%s,%s,'OPTOMETRIST','ACTIVE')",
+                    ("LensSync V002 duplicate", email.swapcase()),
+                ),
+            )
+
+    check("V002 accepts DEACTIVATED accounts and keeps their email globally unique", deactivated_row_accepts_email_and_enforces_global_unique_email)
+
+    staff_email = f"v002-staff-{uuid.uuid4().hex}@example.invalid"
+
+    def single_shared_staff_account_can_have_no_new_legacy_ids() -> None:
+        with conn.transaction():
+            insert_account("OPTICAL_SHOP_STAFF", staff_email, "DEACTIVATED")
+            expect_db_error(
+                conn,
+                "user_accounts_single_optical_shop_staff_uq",
+                "23505",
+                "user_accounts_single_optical_shop_staff_uq",
+                lambda c: c.execute(
+                    "INSERT INTO public.user_accounts(full_name,contact_email,role,account_status) "
+                    "VALUES (%s,%s,'OPTICAL_SHOP_STAFF','ACTIVE')",
+                    ("LensSync V002 second Staff", f"second-{uuid.uuid4().hex}@example.invalid"),
+                ),
+            )
+
+    check("V002 permits null legacy Staff IDs and rejects a second shared Staff account", single_shared_staff_account_can_have_no_new_legacy_ids)
+
+    def credential_cardinality_still_exists() -> None:
+        triggers = conn.execute(
+            "SELECT count(*) FROM pg_trigger WHERE tgrelid IN "
+            "('public.user_accounts'::regclass,'public.user_credentials'::regclass) "
+            "AND NOT tgisinternal AND tgname IN "
+            "('user_accounts_exactly_one_credential_ct','user_credentials_exactly_one_account_ct')"
+        ).fetchone()[0]
+        if triggers != 2:
+            raise AssertionError("V001 deferred account/credential triggers were not preserved")
+
+    check("V002 preserves V001 one-to-one credential triggers", credential_cardinality_still_exists)
+
+
 def local_connection() -> psycopg.Connection:
     host = os.environ.get("LENSYNC_TEST_PGHOST", "")
     database = os.environ.get("LENSYNC_TEST_PGDATABASE", "")
     if host != EXPECTED_HOST or database != EXPECTED_DB:
         raise RuntimeError("refusing non-local or non-disposable database target")
-    password = os.environ.get("LENSYNC_TEST_PGPASSWORD")
-    if not password:
-        raise RuntimeError("local CI-only database password is missing")
-    return psycopg.connect(
+    connection_options = dict(
         host=host,
         port=int(os.environ.get("LENSYNC_TEST_PGPORT", "5432")),
         dbname=database,
         user="postgres",
-        password=password,
         connect_timeout=5,
         sslmode="disable",
         autocommit=True,
     )
+    password = os.environ.get("LENSYNC_TEST_PGPASSWORD")
+    if password:
+        connection_options["password"] = password
+    return psycopg.connect(**connection_options)
 
 
 def write_github_summary() -> None:
@@ -1350,8 +1535,21 @@ def write_github_summary() -> None:
 
 
 def main() -> int:
-    if not MIGRATION.is_file() or not COMPAT_ROLES.is_file():
+    include_v002 = os.environ.get("LENSYNC_TEST_INCLUDE_V002") == "1"
+    required_migrations = [MIGRATION, MIGRATION_V2] if include_v002 else [MIGRATION]
+    required_sources = [V001_SOURCE, V002_SOURCE] if include_v002 else [V001_SOURCE]
+    if any(not path.is_file() for path in [*required_migrations, *required_sources, COMPAT_ROLES]):
         emit("FAIL", "Validation inputs available", "migration or compatibility-role script missing")
+        write_github_summary()
+        return 1
+
+    try:
+        for source, deployed in zip(required_sources, required_migrations, strict=True):
+            if source.read_bytes() != deployed.read_bytes():
+                raise AssertionError(f"source and timestamped migration differ for {deployed.name}")
+        emit("PASS", "Timestamped Supabase migration copies match reviewed source files")
+    except Exception as exc:
+        emit("FAIL", "Timestamped Supabase migration copies match reviewed source files", type(exc).__name__)
         write_github_summary()
         return 1
 
@@ -1402,15 +1600,33 @@ def main() -> int:
             write_github_summary()
             return 1
 
-        try:
-            run_test_suite(conn)
-        except Exception as exc:
-            state = getattr(exc, "sqlstate", None)
-            emit(
-                "FAIL",
-                "Validation test harness completed",
-                f"{type(exc).__name__}, SQLSTATE {state or 'n/a'}",
-            )
+        if include_v002:
+            try:
+                with conn.transaction():
+                    run_sql_file(conn, MIGRATION_V2)
+                emit("PASS", "Execute actual V002 after V001 in disposable database")
+            except Exception as exc:
+                state = getattr(exc, "sqlstate", None)
+                emit("FAIL", "Execute actual V002 after V001", f"{type(exc).__name__}, SQLSTATE {state or 'n/a'}")
+                emit("NOT TESTED", "V002 schema and account-rule checks", "V002 execution failed")
+                write_github_summary()
+                return 1
+
+            try:
+                run_v002_test_suite(conn)
+            except Exception as exc:
+                state = getattr(exc, "sqlstate", None)
+                emit("FAIL", "V002 validation test harness completed", f"{type(exc).__name__}, SQLSTATE {state or 'n/a'}")
+        else:
+            try:
+                run_test_suite(conn)
+            except Exception as exc:
+                state = getattr(exc, "sqlstate", None)
+                emit(
+                    "FAIL",
+                    "Validation test harness completed",
+                    f"{type(exc).__name__}, SQLSTATE {state or 'n/a'}",
+                )
 
     write_github_summary()
     failure_count = sum(1 for status, _, _ in results if status == "FAIL")

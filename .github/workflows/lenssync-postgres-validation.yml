@@ -6,13 +6,21 @@ on:
       - "test/lenssync-postgres-validation"
     paths:
       - "database/migrations/V001__create_lenssync_schema.sql"
+      - "database/migrations/V002__module1_account_auth_expand.sql"
+      - "supabase/migrations/20261208131109_create_lenssync_schema.sql"
+      - "supabase/migrations/20261221023724_module1_account_auth_expand.sql"
       - "database/verification/lenssync_pg17_*"
+      - "database/verification/lenssync_pg17_compat_roles.sql"
       - "database/verification/requirements-pg17.txt"
       - ".github/workflows/lenssync-postgres-validation.yml"
   pull_request:
     paths:
       - "database/migrations/V001__create_lenssync_schema.sql"
+      - "database/migrations/V002__module1_account_auth_expand.sql"
+      - "supabase/migrations/20261208131109_create_lenssync_schema.sql"
+      - "supabase/migrations/20261221023724_module1_account_auth_expand.sql"
       - "database/verification/lenssync_pg17_*"
+      - "database/verification/lenssync_pg17_compat_roles.sql"
       - "database/verification/requirements-pg17.txt"
       - ".github/workflows/lenssync-postgres-validation.yml"
   workflow_dispatch:
@@ -30,7 +38,7 @@ jobs:
         image: postgres:17.12
         env:
           POSTGRES_USER: postgres
-          POSTGRES_PASSWORD: lenssync-ci-disposable-only
+          POSTGRES_HOST_AUTH_METHOD: trust
           POSTGRES_DB: lenssync_validation
         ports:
           - 5432:5432
@@ -44,8 +52,6 @@ jobs:
       LENSYNC_TEST_PGHOST: 127.0.0.1
       LENSYNC_TEST_PGPORT: "5432"
       LENSYNC_TEST_PGDATABASE: lenssync_validation
-      # Disposable CI service password only; never use for a hosted database.
-      LENSYNC_TEST_PGPASSWORD: lenssync-ci-disposable-only
 
     steps:
       - name: Check out repository
@@ -62,4 +68,47 @@ jobs:
         run: python -m pip install --disable-pip-version-check -r database/verification/requirements-pg17.txt
 
       - name: Execute V001 and run isolated validation suite
+        run: python database/verification/lenssync_pg17_validation.py
+
+  validate-v001-v002:
+    name: Validate V001 then V002 on PostgreSQL 17.12
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    services:
+      postgres:
+        image: postgres:17.12
+        env:
+          POSTGRES_USER: postgres
+          POSTGRES_HOST_AUTH_METHOD: trust
+          POSTGRES_DB: lenssync_validation
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U postgres -d lenssync_validation"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 20
+
+    env:
+      LENSYNC_TEST_PGHOST: 127.0.0.1
+      LENSYNC_TEST_PGPORT: "5432"
+      LENSYNC_TEST_PGDATABASE: lenssync_validation
+      LENSYNC_TEST_INCLUDE_V002: "1"
+
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: database/verification/requirements-pg17.txt
+
+      - name: Install PostgreSQL test driver
+        run: python -m pip install --disable-pip-version-check -r database/verification/requirements-pg17.txt
+
+      - name: Execute V001 then V002 and validate the expanded schema
         run: python database/verification/lenssync_pg17_validation.py

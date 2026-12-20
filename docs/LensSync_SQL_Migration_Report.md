@@ -392,3 +392,22 @@ The two migration files were checked and remain byte-identical (SHA-256 `53EC092
 | Hosted Supabase access / `supabase db push` | NOT TESTED and not attempted |
 
 The completed GitHub Actions job summary reports **78 PASS, 0 FAIL, 5 NOT TESTED**. The five NOT TESTED checks are Java LocalDate month-end replacement calculation; Spring Security per-user ownership/authorization; email delivery and reminder-worker scheduling; hosted Supabase effective privileges/owner; and hosted deployment or Supabase CLI dry run. See [Run 48049218366](https://github.com/nfamf/lensSync-contact-lens-management/actions/runs/48049218366). It used only the disposable PostgreSQL 17.12 service. The migration source files were not changed, no hosted Supabase connection was made, and no deployment command was run. The corrected script and this report are the only two files committed for this correction.
+
+## V001 followed by V002 isolated validation preparation
+
+The owner confirmed that the Supabase dry run lists V001 (`20261208131109`) followed by V002 (`20261221023724`) and no V003. This only previews the hosted migration queue; it does not execute or behavior-test either migration.
+
+The GitHub Actions workflow now has a second job configured to use a fresh PostgreSQL 17.12 service. In V002 mode, the validation harness executes the exact timestamped Supabase V001 migration and then the exact timestamped V002 migration. Before execution, it checks each timestamped file against its reviewed `database/migrations` source copy. It then verifies the seven tables, seven primary keys, seven foreign keys, 25 CHECK constraints, V002 status behavior, global case-insensitive normalized email uniqueness, the single shared Staff account index, and retained credential-cardinality triggers. Its behavioral fixtures use disposable example.invalid addresses and fake non-password credential strings only in the CI database. The isolated service uses local trust authentication and contains no Supabase credentials or connection URL.
+
+The existing V001-only job remains in place. No migration SQL, application code, or frontend code was changed. Both workflow jobs connect only to their disposable service container; they contain no Supabase URL, account, password, or deployment command.
+
+### Results and remaining validation
+
+| Check | Status |
+|---|---|
+| Supabase CLI dry run, as reported by owner | PASS: V001 then V002; no V003 or unexpected migration |
+| Workflow and V002 harness edits | Prepared locally; not pushed |
+| Workflow YAML/Python execution on PostgreSQL 17.12 | NOT TESTED: GitHub Actions has not run the prepared revision |
+| Hosted Supabase migration | NOT RUN; requires explicit owner approval |
+
+The existing workflow and harness cannot validate the new sequence until the updated validation files are pushed to the test branch and GitHub Actions completes. The owner must review the proposed file changes and approve that push. A green isolated run will verify migration execution and the database checks above, but it cannot guarantee that the hosted project has no hidden drift or permission differences. The already successful dry run and final migration-history/schema inspection remain required before live application.
