@@ -1,0 +1,16 @@
+-- Local-only Supabase compatibility roles for the disposable CI database.
+-- No production usernames/passwords or hosted credentials belong here.
+
+CREATE ROLE anon
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE authenticated
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION NOBYPASSRLS;
+CREATE ROLE service_role
+    NOLOGIN NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION BYPASSRLS;
+CREATE ROLE authenticator
+    LOGIN NOINHERIT NOSUPERUSER NOCREATEDB NOCREATEROLE NOREPLICATION
+    NOBYPASSRLS PASSWORD NULL;
+
+GRANT USAGE ON SCHEMA public TO anon, authenticated, service_role, authenticator;
+GRANT anon, authenticated, service_role TO authenticator
+    WITH INHERIT FALSE, SET TRUE, ADMIN FALSE;
